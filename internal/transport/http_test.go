@@ -160,6 +160,48 @@ func TestCreateSessionMissingAgentID(t *testing.T) {
 	}
 }
 
+func TestJSONRequestBody(t *testing.T) {
+	const valid = `{"agent_id":"a","session_id":"s","input":"hi"}`
+	atLimit := valid + strings.Repeat(" ", (1<<20)-len(valid))
+	for _, endpoint := range []struct {
+		path string
+		ok   int
+	}{
+		{"/v1/sessions", http.StatusCreated},
+		{"/v1/tasks", http.StatusAccepted},
+	} {
+		for _, tc := range []struct {
+			name string
+			body string
+			want int
+		}{
+			{"at limit", atLimit, endpoint.ok},
+			{"over limit", atLimit + " ", http.StatusRequestEntityTooLarge},
+			{"extra object", valid + " {}", http.StatusBadRequest},
+			{"trailing garbage", valid + " x", http.StatusBadRequest},
+			{"empty", "", http.StatusBadRequest},
+			{"null", "null", http.StatusBadRequest},
+		} {
+			t.Run(endpoint.path+"/"+tc.name, func(t *testing.T) {
+				s := newTestServer(&fakeTaskService{})
+				req := httptest.NewRequest(http.MethodPost, endpoint.path, strings.NewReader(tc.body))
+				req.ContentLength = -1 // Streaming clients may omit Content-Length.
+				rec := httptest.NewRecorder()
+				s.Handler().ServeHTTP(rec, req)
+				if rec.Code != tc.want {
+					t.Fatalf("expected %d, got %d: %s", tc.want, rec.Code, rec.Body.String())
+				}
+				if tc.want >= 400 {
+					var resp map[string]string
+					if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp["error"] == "" {
+						t.Fatalf("expected JSON error response, got %q", rec.Body.String())
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestSubmitTask(t *testing.T) {
 	fake := &fakeTaskService{
 		submitTask: &task.Task{ID: "t1", Status: task.StatusPending},
