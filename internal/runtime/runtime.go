@@ -101,14 +101,18 @@ func (r *Runtime) Run(
 		)
 	}
 
-	_, err = r.sessions.Get(req.SessionID)
+	release, err := r.sessions.AcquireTurn(ctx, req.SessionID)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return &RunResponse{SessionID: req.SessionID, Status: RunStatusCanceled}, err
+		}
 		return nil, fmt.Errorf(
 			"%w: %v",
 			ErrSessionNotFound,
 			err,
 		)
 	}
+	defer release()
 
 	err = r.saveMessage(
 		ctx,

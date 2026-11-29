@@ -36,7 +36,7 @@ func (m *InMemory) Get(
 
 	out := make([]message.Message, 0, len(msgs))
 	for _, msg := range msgs {
-		out = append(out, cloneMessage(msg))
+		out = append(out, msg.Clone())
 	}
 
 	return out, nil
@@ -57,14 +57,8 @@ func (m *InMemory) Save(
 
 	m.messages[sessionID] = append(
 		m.messages[sessionID],
-		cloneMessage(msg),
+		msg.Clone(),
 	)
 
 	return nil
-}
-
-func cloneMessage(msg message.Message) message.Message {
-	c := msg
-	c.ToolCalls = append([]message.ToolCall(nil), msg.ToolCalls...)
-	return c
 }

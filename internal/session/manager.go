@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"time"
@@ -10,17 +11,65 @@ import (
 
 var (
 	ErrSessionNotFound = errors.New("session not found")
+	ErrSessionBusy     = errors.New("session has active or waiting turns")
 )
 
 type Manager struct {
 	mu       sync.RWMutex
 	sessions map[string]*Session
+	turns    map[string]*turn
+}
+
+type turn struct {
+	slot chan struct{}
+	refs int
 }
 
 func NewManager() *Manager {
 	return &Manager{
 		sessions: make(map[string]*Session),
+		turns:    make(map[string]*turn),
 	}
+}
+
+// AcquireTurn reserves a complete conversation turn until its caller releases it.
+func (m *Manager) AcquireTurn(ctx context.Context, id string) (func(), error) {
+	m.mu.Lock()
+	if _, exists := m.sessions[id]; !exists {
+		m.mu.Unlock()
+		return nil, ErrSessionNotFound
+	}
+	entry := m.turns[id]
+	if entry == nil {
+		entry = &turn{slot: make(chan struct{}, 1)}
+		m.turns[id] = entry
+	}
+	entry.refs++
+	m.mu.Unlock()
+
+	dropRef := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(m.turns, id)
+		}
+	}
+	select {
+	case <-ctx.Done():
+		dropRef()
+		return nil, ctx.Err()
+	case entry.slot <- struct{}{}:
+	}
+	release := func() {
+		<-entry.slot
+		dropRef()
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 func (m *Manager) Create(id, agentID, userID string) (*Session, error) {
@@ -52,7 +101,7 @@ func (m *Manager) Create(id, agentID, userID string) (*Session, error) {
 
 	m.sessions[id] = session
 
-	return session, nil
+	return cloneSession(session), nil
 }
 
 func (m *Manager) Get(id string) (*Session, error) {
@@ -67,12 +116,17 @@ func (m *Manager) Get(id string) (*Session, error) {
 	return cloneSession(session), nil
 }
 
+// Delete returns ErrSessionBusy while a turn holds or is waiting for this session.
 func (m *Manager) Delete(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if _, exists := m.sessions[id]; !exists {
 		return ErrSessionNotFound
+	}
+
+	if m.turns[id] != nil {
+		return ErrSessionBusy
 	}
 
 	delete(m.sessions, id)
@@ -89,7 +143,7 @@ func (m *Manager) AddMessage(id string, msg message.Message) error {
 		return ErrSessionNotFound
 	}
 
-	session.Messages = append(session.Messages, msg)
+	session.Messages = append(session.Messages, msg.Clone())
 	session.UpdatedAt = time.Now()
 
 	return nil
@@ -118,11 +172,7 @@ func cloneSession(s *Session) *Session {
 	c.Messages = make([]message.Message, len(s.Messages))
 
 	for i, msg := range s.Messages {
-		c.Messages[i] = msg
-		c.Messages[i].ToolCalls = append(
-			[]message.ToolCall(nil),
-			msg.ToolCalls...,
-		)
+		c.Messages[i] = msg.Clone()
 	}
 
 	return &c

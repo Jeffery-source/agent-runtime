@@ -49,7 +49,7 @@ func (f *FileStore) Get(
 
 	out := make([]message.Message, 0, len(msgs))
 	for _, msg := range msgs {
-		out = append(out, cloneMessage(msg))
+		out = append(out, msg.Clone())
 	}
 
 	return out, nil
@@ -70,7 +70,7 @@ func (f *FileStore) Save(
 
 	next := make(map[string][]message.Message, len(f.messages)+1)
 	maps.Copy(next, f.messages)
-	next[sessionID] = append(next[sessionID], cloneMessage(msg))
+	next[sessionID] = append(next[sessionID], msg.Clone())
 	if err := f.persist(next); err != nil {
 		return err
 	}

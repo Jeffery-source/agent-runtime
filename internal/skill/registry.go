@@ -2,6 +2,7 @@ package skill
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -32,7 +33,7 @@ func (r *Registry) Register(s *Skill) error {
 		return fmt.Errorf("skill already registered: %s", s.ID)
 	}
 
-	r.skills[s.ID] = s
+	r.skills[s.ID] = cloneSkill(s)
 
 	return nil
 }
@@ -42,7 +43,10 @@ func (r *Registry) Get(id string) (*Skill, bool) {
 	defer r.mu.RUnlock()
 
 	s, ok := r.skills[id]
-	return s, ok
+	if !ok {
+		return nil, false
+	}
+	return cloneSkill(s), true
 }
 
 func (r *Registry) List() []*Skill {
@@ -52,8 +56,14 @@ func (r *Registry) List() []*Skill {
 	result := make([]*Skill, 0, len(r.skills))
 
 	for _, s := range r.skills {
-		result = append(result, s)
+		result = append(result, cloneSkill(s))
 	}
 
 	return result
+}
+
+func cloneSkill(s *Skill) *Skill {
+	c := *s
+	c.Tools = slices.Clone(s.Tools)
+	return &c
 }
