@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -67,12 +68,14 @@ func (f *FileStore) Save(
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.messages[sessionID] = append(
-		f.messages[sessionID],
-		cloneMessage(msg),
-	)
-
-	return f.persist()
+	next := make(map[string][]message.Message, len(f.messages)+1)
+	maps.Copy(next, f.messages)
+	next[sessionID] = append(next[sessionID], cloneMessage(msg))
+	if err := f.persist(next); err != nil {
+		return err
+	}
+	f.messages = next
+	return nil
 }
 
 func (f *FileStore) load() error {
@@ -87,8 +90,8 @@ func (f *FileStore) load() error {
 	return json.Unmarshal(data, &f.messages)
 }
 
-func (f *FileStore) persist() error {
-	data, err := json.MarshalIndent(f.messages, "", "  ")
+func (f *FileStore) persist(messages map[string][]message.Message) error {
+	data, err := json.MarshalIndent(messages, "", "  ")
 	if err != nil {
 		return err
 	}
