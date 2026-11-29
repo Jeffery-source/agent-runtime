@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/Jeffery-source/agent-runtime/internal/event"
 	"github.com/Jeffery-source/agent-runtime/internal/session"
 	"github.com/Jeffery-source/agent-runtime/internal/task"
 	"github.com/google/uuid"
@@ -183,7 +184,7 @@ func (s *Server) handleSubmit(
 		req.Input,
 	)
 	if err != nil {
-		if errors.Is(err, task.ErrQueueFull) {
+		if errors.Is(err, task.ErrQueueFull) || errors.Is(err, task.ErrServiceClosed) {
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
@@ -287,13 +288,22 @@ func (s *Server) handleEvents(
 		return
 	}
 
+	w.Header().Set("Cache-Control", "no-cache")
+	var first *event.Event
+	select {
+	case e, open := <-events:
+		if !open {
+			// EventSource stops reconnecting when it receives HTTP 204.
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		first = &e
+	default:
+	}
+
 	w.Header().Set(
 		"Content-Type",
 		"text/event-stream",
-	)
-	w.Header().Set(
-		"Cache-Control",
-		"no-cache",
 	)
 	w.Header().Set(
 		"Connection",
@@ -304,6 +314,11 @@ func (s *Server) handleEvents(
 		"no",
 	)
 
+	if first != nil {
+		if err := writeEvent(w, *first); err != nil {
+			return
+		}
+	}
 	flusher.Flush()
 
 	for {
@@ -317,24 +332,19 @@ func (s *Server) handleEvents(
 				return
 			}
 
-			data, err := json.Marshal(e.Data)
-			if err != nil {
-				continue
+			if err := writeEvent(w, e); err != nil {
+				return
 			}
-
-			fmt.Fprintf(
-				w,
-				"event: %s\n",
-				e.Type,
-			)
-
-			fmt.Fprintf(
-				w,
-				"data: %s\n\n",
-				data,
-			)
-
 			flusher.Flush()
 		}
 	}
+}
+
+func writeEvent(w http.ResponseWriter, e event.Event) error {
+	data, err := json.Marshal(e.Data)
+	if err != nil {
+		return nil // Preserve the stream when one event cannot be encoded.
+	}
+	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e.Type, data)
+	return err
 }

@@ -56,7 +56,7 @@ func (m *Manager) Create(
 		Input:     input,
 		Status:    StatusPending,
 		CreatedAt: time.Now(),
-		Events:    make(chan event.Event, 32),
+		events:    newEventStream(),
 	}
 
 	m.tasks[id] = task
@@ -91,6 +91,10 @@ func (m *Manager) Update(
 	}
 
 	update(task)
+	switch task.Status {
+	case StatusCompleted, StatusFailed, StatusCanceled:
+		task.events.close()
+	}
 
 	return nil
 }
@@ -122,6 +126,9 @@ func (m *Manager) Start(taskID string) error {
 
 	t.Status = StatusRunning
 	t.StartedAt = &now
+	if t.events == nil {
+		t.events = newEventStream()
+	}
 
 	return nil
 }
@@ -159,6 +166,7 @@ func (m *Manager) Complete(
 	t.Output = output
 	t.Execution = exec
 	t.EndedAt = &now
+	t.events.close()
 
 	return nil
 }
@@ -193,6 +201,7 @@ func (m *Manager) Fail(
 
 	t.Status = StatusFailed
 	t.EndedAt = &now
+	t.events.close()
 
 	if err != nil {
 		t.Error = err.Error()
@@ -228,6 +237,7 @@ func (m *Manager) Cancel(taskID string) error {
 
 	t.Status = StatusCanceled
 	t.EndedAt = &now
+	t.events.close()
 
 	return nil
 }
@@ -266,5 +276,5 @@ func (m *Manager) Events(taskID string) (<-chan event.Event, error) {
 		return nil, ErrTaskNotFound
 	}
 
-	return t.Events, nil
+	return t.EventsChan(), nil
 }

@@ -43,8 +43,8 @@ Agent Runtime 解决的是「**Agent 怎么跑起来**」这件事：当上层�
 | **可插拔模型** | `model.Client` 接口；内置 `GatewayClient`（超时 / 重试 / 工具定义下发）与演示模型 `demoModel` |
 | **可插拔工具** | `tool.Tool` 接口 + 注册表；Agent 通过白名单声明可用工具 |
 | **会话与记忆** | `Session` 保存完整消息历史；`memory.Memory` 接口，内置内存与 JSON 文件两种实现 |
-| **可恢复** | 任务与会话消息按 JSON 落盘，进程重启后自动恢复 |
-| **HTTP 传输层** | 会话创建、任务提交 / 查询 / 取消四个端点，错误映射为语义化状态码 |
+| **文件持久化** | 正常退出时保存任务快照，启动时载入供查询；可选的消息文件存储逐条记录会话历史 |
+| **HTTP 传输层** | 健康检查、会话创建、任务提交 / 列表 / 查询 / 取消，以及 SSE 事件流 |
 | **配置驱动** | JSON 配置文件 + 默认值回退；零配置即可启动 |
 | **并发安全** | Registry / Manager 内部 `RWMutex`，对外返回深拷贝，已通过 `-race` 验证 |
 
@@ -152,13 +152,13 @@ task.Service.Submit ──校验──▶ 创建 Task(pending) ──▶ 写入�
                                     成功 → completed   模型/迭代错误→failed   ctx 取消→canceled
                                                           │
                                                           ▼
-                                    任务/消息写盘（tasks.json / messages.json），重启可恢复
+                                    逐条保存会话消息，正常退出时保存任务快照
 ```
 
 ### 关键设计决策
 
 1. **状态机是唯一的裁判**：HTTP 层、执行器、取消请求都只操作 `Task` 状态机；非法流转返回错误，取消非 `running` 任务返回 `409`，并发下状态不会乱。
-2. **先内存、后落盘、失败不阻塞**：会话历史是模型下一轮推理的依据，必须写成功；`memory.Memory` 只是可选「影子持久化」，写失败最多丢失恢复能力，绝不打断主流程。
+2. **会话历史**保存在内存中供下一轮模型调用读取。配置了消息后端时，引擎也会写入历史副本，后端写入失败时任务继续执行。
 3. **取消是 context 全链路传导**：HTTP 取消 → `running` 表中找到取消函数 → 取消独立 context → Agent Loop 每轮开头的 `ctx.Done()` 立即生效。
 4. **深拷贝防数据竞争**：Registry / Manager 的 `Get / List` 返回副本而非内部指针（已过 `-race`）。
 5. **异步任务用独立生命周期**：Worker 执行任务使用 `context.Background()` 派生的独立 context，父级（HTTP 请求）结束不影响后台任务继续运行。
@@ -202,75 +202,70 @@ task.Service.Submit ──校验──▶ 创建 Task(pending) ──▶ 写入�
 
 ## 快速开始
 
-### 环境要求
-
-- Go ≥ 1.26（`go.mod` 声明 `go 1.26.1`）
-- 无需真实 AI 网关——内置演示模型即可跑通完整闭环
-
 ### 启动
 
+使用 Go 1.26.1 或更新版本，在仓库根目录运行。仓库自带配置让 Runtime 监听 `:8081`，向 `http://localhost:8080/v1/chat/completions` 发送模型请求。使用本地网关时，请先启动网关并确认它提供 `config/agents/demo-agent.yaml` 中的模型（当前为 `qwen3`）。
+
+要在没有网关的机器上试用，请先把 `configs/config.json` 里的 `gateway.base_url` 改为 `""`，保留其他字段，然后启动服务。
+
 ```bash
-cd /path/to/agent_runtime          # 必须在此目录运行（配置为相对路径）
 go run ./cmd/agent-runtime
 ```
 
-日志预期：
+演示模式启动后会创建 `demo-session` 并运行一次“现在几点”的示例。模型在收到用户输入时请求 `get_time`，收到当前会话的工具结果后给出最终回答。使用仓库配置的监听端口时，日志会包含以下几行。
 
-```
-Agent Runtime starting
+```text
 using demo model (set gateway.base_url to use a real gateway)
 sync run: status=completed content="演示闭环完成：已通过 get_time 工具获取时间。"
-HTTP server listening on :8080
+HTTP server listening on :8081
 ```
-
-演示模式下启动时会**自动同步跑一次闭环**：创建 `demo-session`，让 `demo-agent` 回答"现在几点"，其中模型奇数轮请求调用 `get_time` 工具、拿到结果后偶数轮输出最终答案——以此证明「输入 → 模型 → 工具 → 输出」链路可用。
-
-启动后工程根目录下会生成 `data/tasks.json` 与 `data/messages.json`（消息在 `data_dir` 配置下）。
 
 ### 端到端演示（HTTP）
 
+在另一个终端运行。示例使用 `curl` 和 `jq`，从响应中读取服务生成的会话 ID 与任务 ID。
+
 ```bash
-# 1. 创建会话（省略 session_id 时自动生成 UUID）
-curl -s -X POST localhost:8080/v1/sessions \
+base=http://localhost:8081
+curl -fsS "$base/healthz"
+
+session_id=$(curl -fsS "$base/v1/sessions" \
   -H 'Content-Type: application/json' \
-  -d '{"agent_id":"demo-agent","user_id":"alice"}'
+  -d '{"agent_id":"demo-agent","user_id":"alice"}' | jq -er '.session_id')
 
-# 2. 提交任务（注意：必须携带 agent_id）
-curl -s -X POST localhost:8080/v1/tasks \
+task_id=$(curl -fsS "$base/v1/tasks" \
   -H 'Content-Type: application/json' \
-  -d '{"agent_id":"demo-agent","session_id":"<上一步返回的 session_id>","input":"现在几点了"}'
+  -d "$(jq -n --arg session "$session_id" '{agent_id:"demo-agent",session_id:$session,input:"现在几点了"}')" \
+  | jq -er '.id')
 
-# 3. 轮询任务结果（异步执行，观察 pending → completed）
-curl -s localhost:8080/v1/tasks/<task_id>
-
-# 4. 取消任务（仅对运行中的任务生效）
-curl -s -X POST localhost:8080/v1/tasks/<task_id>/cancel
+curl -fsS "$base/v1/tasks/$task_id" | jq '{status, output, error}'
 ```
 
-完整链路已在开发中实测通过（`go test -race ./...` 全绿 + HTTP 端到端验证）。
+提交是异步的。如果状态仍为 `pending` 或 `running`，可重复最后一条命令。演示成功后状态为 `completed`，`output` 包含最终回答。
 
 ---
 
 ## HTTP API
 
-基础地址：`http://<host>:8080`（端口见配置 `server.addr`）。
+以下路径相对于 Runtime 服务地址。仓库配置使用 `http://localhost:8081`。创建会话和提交任务均接收一个 JSON 对象，请求体上限为 1 MiB（1,048,576 字节），超出时返回 `413`。
 
 | 方法 | 路径 | 说明 | 成功状态码 |
 |---|---|---|---|
+| GET | `/healthz` | 健康检查，返回 `{"status":"ok"}` | `200` |
 | POST | `/v1/sessions` | 创建会话 | `201` |
 | POST | `/v1/tasks` | 提交任务（异步执行，立即返回） | `202` |
+| GET | `/v1/tasks` | 按创建时间从新到旧列出任务，返回 `items` 和 `total` | `200` |
 | GET | `/v1/tasks/{id}` | 查询任务状态与结果 | `200` |
-| POST | `/v1/tasks/{id}/cancel` | 取消正在运行的任务 | `200` |
+| POST | `/v1/tasks/{id}/cancel` | 请求取消正在运行的任务 | `200` |
+| GET | `/v1/tasks/{id}/events` | 订阅任务事件流（SSE） | `200` |
 
 ### 创建会话
 
-请求：
+`agent_id` 必填。`user_id` 可选，省略 `session_id` 时服务端会生成 UUID。
 
 ```json
 {
-  "agent_id": "demo-agent",      // 必填
-  "user_id": "alice",            // 可选，业务标识
-  "session_id": ""               // 可选，省略则服务端生成 UUID
+  "agent_id": "demo-agent",
+  "user_id": "alice"
 }
 ```
 
@@ -284,17 +279,17 @@ curl -s -X POST localhost:8080/v1/tasks/<task_id>/cancel
 
 ### 提交任务
 
-请求：
+请求须包含以下三个字段。
 
 ```json
 {
-  "agent_id": "demo-agent",      // 必填
-  "session_id": "f47ac10b-…",    // 必填
-  "input": "现在几点了"           // 必填
+  "agent_id": "demo-agent",
+  "session_id": "f47ac10b-…",
+  "input": "现在几点了"
 }
 ```
 
-响应 `202`（任务已入队，尚未执行）：
+服务接受任务后返回 `202` 和创建时的任务信息。
 
 ```json
 {
@@ -307,7 +302,7 @@ curl -s -X POST localhost:8080/v1/tasks/<task_id>/cancel
 }
 ```
 
-错误：`400`（字段缺失或为空）、`503`（任务队列已满，`ErrQueueFull` 背压——可稍后重试）。
+缺少必填字段或字段为空时返回 `400`。队列已满或服务正在关闭时返回 `503`。
 
 ### 查询任务
 
@@ -346,13 +341,13 @@ curl -s -X POST localhost:8080/v1/tasks/<task_id>/cancel
 
 ## 配置说明
 
-默认配置 `configs/config.json`：
+仓库自带的 `configs/config.json` 含有以下设置。
 
 ```json
 {
-  "server": { "addr": ":8080" },
+  "server": { "addr": ":8081" },
   "gateway": {
-    "base_url": "",
+    "base_url": "http://localhost:8080/v1",
     "timeout": "30s",
     "retries": 1
   },
@@ -362,15 +357,17 @@ curl -s -X POST localhost:8080/v1/tasks/<task_id>/cancel
 }
 ```
 
+文件或字段缺失时，程序使用下表中的缺省值。
+
 | 字段 | 含义 | 缺省行为 |
 |---|---|---|
 | `server.addr` | HTTP 监听地址 | 默认 `:8080` |
 | `gateway.base_url` | AI 网关地址；**为空则使用演示模型** | 空 |
 | `gateway.timeout` | 单次模型请求超时（`GatewayClient`） | 非法/缺失回退 `30s` |
-| `gateway.retries` | 模型请求重试次数 | 默认 1 |
+| `gateway.retries` | 模型请求重试次数 | 默认 0 |
 | `workers` | Worker 池大小（并行执行的任务数上限） | `<=0` 回退 4 |
 | `queue_size` | 有界队列容量（排队上限，超出返回 503） | `<=0` 回退 128 |
-| `data_dir` | 数据目录（`tasks.json` 任务、`messages.json` 会话消息） | 为空则不启用文件持久化 |
+| `data_dir` | 任务快照和消息文件的目录 | 默认 `./data`。显式设为空字符串时，关闭两项文件持久化 |
 
 ---
 
@@ -378,18 +375,17 @@ curl -s -X POST localhost:8080/v1/tasks/<task_id>/cancel
 
 ### 新增一个 Agent
 
-在组合根中定义并注册（参考 `main.go` 的 `demoAgent`）：
+在 `config/agents/` 中添加 YAML 文件，重启服务后会自动注册。例如 `config/agents/support-agent.yaml` 可以写成这样。
 
-```go
-agents.Register(&agent.Agent{
-    ID:            "support-agent",
-    Name:          "Support Agent",
-    Description:   "IT 支持助手",
-    Model:         "your-model-name",      // 由接入的网关解释
-    SystemPrompt:  "You are a helpful IT support assistant.",
-    Tools:         []string{"get_time", "your_tool_name"}, // 工具白名单
-    MaxIterations: 5,                                      // 缺省 10
-})
+```yaml
+id: support-agent
+name: Support Agent
+description: IT 支持助手
+model: qwen3
+system_prompt: You are a helpful IT support assistant.
+tools:
+  - get_time
+max_iterations: 5
 ```
 
 > `Agent.Tools` 里声明的工具名，引擎会到 `tool.Registry` 解析成工具契约下发给模型；未注册的工具名会被静默忽略。
@@ -459,7 +455,7 @@ type Memory interface {
 }
 ```
 
-在组合根通过 `rt.SetMemory(yourImpl)` 注入。**不注入则纯内存运行**。任务存储同理：`task.FileStore` 实现了 `Save / Load`，可替换为任意后端（参照 `internal/task/store.go`）。
+在组合根通过 `rt.SetMemory(yourImpl)` 启用消息写入。任务快照由组合根调用 `task.FileStore.Save / Load` 单独管理。
 
 ---
 
@@ -493,7 +489,9 @@ go test -race ./...  # 全量测试（含竞态检测）
 最多 `workers` 个任务并行执行，其余在队列排队（默认 128）；队列满时 `Submit` 返回 503（`ErrQueueFull`），调用方可稍后重试——这是刻意的背压设计，避免无界排队拖垮进程。
 
 **Q：进程重启后数据还在吗？**
-在，前提是配置了 `data_dir`：任务写入 `tasks.json`、会话消息写入 `messages.json`，启动时自动恢复。
+启用文件持久化时，服务收到 `SIGINT` 或 `SIGTERM` 后会等待 Worker 完成，再把任务列表保存为 `tasks.json`。重启后可以查询上次正常退出时的快照。进程异常终止可能丢失本次运行的任务变更。
+
+启用文件记忆时，每条会话消息都会写入 `messages.json`，可通过 `memory.FileStore.Get` 按会话 ID 读取。HTTP 会话和模型上下文保存在进程内，重启后需重新创建会话，新会话从空上下文开始。
 
 **Q：取消一个已完成的任务？**
 不允许。取消只对 `running` 任务生效，其余返回 `409 not running`——这是状态机守卫的预期行为。

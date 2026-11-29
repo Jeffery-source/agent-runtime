@@ -1,6 +1,7 @@
 package task
 
 import (
+	"sync"
 	"time"
 
 	"github.com/Jeffery-source/agent-runtime/internal/event"
@@ -33,7 +34,7 @@ type Task struct {
 	EndedAt   *time.Time           `json:"ended_at,omitempty"`
 	Execution *execution.Execution `json:"execution,omitempty"`
 
-	Events chan event.Event `json:"-"`
+	events *eventStream
 }
 
 type Event struct {
@@ -42,14 +43,59 @@ type Event struct {
 	Time time.Time `json:"time"`
 }
 
-func (t *Task) Emit(e event.Event) {
-	if t.Events == nil {
+// Snapshots of a task share one bounded stream. Slow consumers can miss old
+// events; the persisted task status and output remain available through Get.
+type eventStream struct {
+	mu     sync.Mutex
+	queue  chan event.Event
+	closed bool
+}
+
+func newEventStream() *eventStream {
+	return &eventStream{queue: make(chan event.Event, 32)}
+}
+
+func (s *eventStream) close() {
+	if s == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		close(s.queue)
+	}
+}
 
-	t.Events <- e
+func (t *Task) Emit(e event.Event) {
+	s := t.events
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	select {
+	case s.queue <- e:
+		return
+	default:
+	}
+	// A reader may already have made room since the queue was full.
+	select {
+	case <-s.queue:
+	default:
+	}
+	s.queue <- e
 }
 
 func (t *Task) EventsChan() <-chan event.Event {
-	return t.Events
+	if t.events == nil {
+		// Loaded snapshots have no live producer or persisted event history.
+		ended := make(chan event.Event)
+		close(ended)
+		return ended
+	}
+	return t.events.queue
 }

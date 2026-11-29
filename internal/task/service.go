@@ -63,10 +63,11 @@ type Service struct {
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
 
-	queue     chan *Task
-	workers   int
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+	queueMu sync.Mutex
+	closed  bool
+	queue   chan *Task
+	workers int
+	wg      sync.WaitGroup
 }
 
 var _ TaskService = (*Service)(nil)
@@ -120,9 +121,12 @@ func (s *Service) start() {
 
 // Shutdown 关闭任务队列并等待所有 Worker 退出。
 func (s *Service) Shutdown() {
-	s.closeOnce.Do(func() {
+	s.queueMu.Lock()
+	if !s.closed {
+		s.closed = true
 		close(s.queue)
-	})
+	}
+	s.queueMu.Unlock()
 	s.wg.Wait()
 }
 
@@ -158,31 +162,29 @@ func (s *Service) Create(
 	sessionID string,
 	input string,
 ) (*Task, error) {
+	if err := s.validateTask(agentID, sessionID, input); err != nil {
+		return nil, err
+	}
+	return s.tasks.Create(uuid.NewString(), agentID, sessionID, input)
+}
 
+func (s *Service) validateTask(agentID, sessionID, input string) error {
 	if s.tasks == nil {
-		return nil, errors.New("task manager is nil")
+		return errors.New("task manager is nil")
 	}
 
 	if agentID == "" {
-		return nil, errors.New("agent ID is empty")
+		return errors.New("agent ID is empty")
 	}
 
 	if sessionID == "" {
-		return nil, errors.New("session ID is empty")
+		return errors.New("session ID is empty")
 	}
 
 	if input == "" {
-		return nil, errors.New("input is empty")
+		return errors.New("input is empty")
 	}
-
-	taskID := uuid.NewString()
-
-	return s.tasks.Create(
-		taskID,
-		agentID,
-		sessionID,
-		input,
-	)
+	return nil
 }
 
 func (s *Service) Get(
@@ -239,15 +241,7 @@ func (s *Service) Events(
 		return nil, errors.New("task ID is empty")
 	}
 
-	task, err := s.tasks.Get(taskID)
-	if err != nil {
-		return nil, fmt.Errorf(
-			"get task: %w",
-			err,
-		)
-	}
-
-	return task.Events, nil
+	return s.tasks.Events(taskID)
 }
 
 func (s *Service) Execute(
@@ -339,8 +333,25 @@ func (s *Service) Submit(
 	if ctx == nil {
 		return nil, errors.New("context is nil")
 	}
+	if err := s.validateTask(agentID, sessionID, input); err != nil {
+		return nil, fmt.Errorf("create task: %w", err)
+	}
+	if s.executor == nil {
+		return nil, errors.New("task executor is nil")
+	}
 
-	task, err := s.Create(
+	s.queueMu.Lock()
+	defer s.queueMu.Unlock()
+	if s.closed {
+		return nil, ErrServiceClosed
+	}
+	// Submit 持锁期间只有 worker 能从队列取走任务，空位会保留到本次入队。
+	if len(s.queue) == cap(s.queue) {
+		return nil, ErrQueueFull
+	}
+
+	task, err := s.tasks.Create(
+		uuid.NewString(),
 		agentID,
 		sessionID,
 		input,
@@ -352,13 +363,8 @@ func (s *Service) Submit(
 		)
 	}
 
-	// 入队有界队列，由 Worker 池异步消费。
-	select {
-	case s.queue <- task:
-		return task, nil
-	default:
-		return nil, ErrQueueFull
-	}
+	s.queue <- task
+	return task, nil
 }
 
 func (s *Service) Cancel(

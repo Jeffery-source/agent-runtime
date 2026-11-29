@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/Jeffery-source/agent-runtime/internal/event"
 	"github.com/Jeffery-source/agent-runtime/internal/session"
@@ -228,19 +229,13 @@ func TestSubmitTask(t *testing.T) {
 	}
 }
 
-func TestSubmitTaskQueueFull(t *testing.T) {
-	fake := &fakeTaskService{submitErr: task.ErrQueueFull}
-	s := newTestServer(fake)
-
-	rec := doRequest(
-		t,
-		s,
-		http.MethodPost,
-		"/v1/tasks",
-		`{"agent_id":"a","session_id":"s1","input":"x"}`,
-	)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503, got %d", rec.Code)
+func TestSubmitTaskUnavailable(t *testing.T) {
+	for _, err := range []error{task.ErrQueueFull, task.ErrServiceClosed} {
+		s := newTestServer(&fakeTaskService{submitErr: err})
+		rec := doRequest(t, s, http.MethodPost, "/v1/tasks", `{"agent_id":"a","session_id":"s1","input":"x"}`)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%v: expected 503, got %d", err, rec.Code)
+		}
 	}
 }
 
@@ -487,13 +482,11 @@ func TestTaskEventsStream(t *testing.T) {
 	fake := &fakeTaskService{eventsCh: ch}
 	s := newTestServer(fake)
 
-	go func() {
-		ch <- event.Event{
-			Type: "status",
-			Data: map[string]string{"status": "running"},
-		}
-		close(ch)
-	}()
+	ch <- event.Event{
+		Type: "status",
+		Data: map[string]string{"status": "running"},
+	}
+	close(ch)
 
 	rec := doRequest(t, s, http.MethodGet, "/v1/tasks/t1/events", "")
 	if rec.Code != http.StatusOK {
@@ -511,4 +504,24 @@ func TestTaskEventsStream(t *testing.T) {
 	if !strings.Contains(body, `"status":"running"`) {
 		t.Fatalf("expected event data in body, got %q", body)
 	}
+
+	reconnect := doRequest(t, s, http.MethodGet, "/v1/tasks/t1/events", "")
+	if reconnect.Code != http.StatusNoContent || reconnect.Body.Len() != 0 {
+		t.Fatalf("expected empty 204 after the final event, got %d %q", reconnect.Code, reconnect.Body.String())
+	}
+}
+
+func TestTaskEventsFlushBeforeFirstEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/tasks/t1/events", nil)
+		rec := httptest.NewRecorder()
+		s := newTestServer(&fakeTaskService{eventsCh: make(chan event.Event)})
+		go s.Handler().ServeHTTP(rec, req)
+		synctest.Wait()
+		if !rec.Flushed || rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("live SSE headers not flushed: status=%d, headers=%v", rec.Code, rec.Header())
+		}
+	})
 }
