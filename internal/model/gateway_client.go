@@ -92,12 +92,12 @@ func NewGatewayClient(baseURL string, opts ...Option) *GatewayClient {
 }
 
 type gatewayRequest struct {
-	Model          string        `json:"model"`
-	Messages       []Message     `json:"messages"`
-	Temperature    *float64      `json:"temperature,omitempty"`
-	ConversationID string        `json:"conversation_id,omitempty"`
-	Tools          []gatewayTool `json:"tools,omitempty"`
-	Stream         bool          `json:"stream"`
+	Model          string           `json:"model"`
+	Messages       []gatewayMessage `json:"messages"`
+	Temperature    *float64         `json:"temperature,omitempty"`
+	ConversationID string           `json:"conversation_id,omitempty"`
+	Tools          []gatewayTool    `json:"tools,omitempty"`
+	Stream         bool             `json:"stream"`
 }
 
 type gatewayTool struct {
@@ -156,7 +156,7 @@ func (c *GatewayClient) chatOnce(
 
 	gatewayReq := gatewayRequest{
 		Model:          request.Model,
-		Messages:       request.Messages,
+		Messages:       toGatewayMessages(request.Messages),
 		Temperature:    request.Temperature,
 		ConversationID: request.ConversationID,
 		Tools:          toGatewayTools(request.Tools),
@@ -222,6 +222,30 @@ func (c *GatewayClient) chatOnce(
 		Message:      convertGatewayMessage(firstChoice.Message),
 		FinishReason: firstChoice.FinishReason,
 	}, nil
+}
+
+func toGatewayMessages(messages []Message) []gatewayMessage {
+	result := make([]gatewayMessage, len(messages))
+	for i, msg := range messages {
+		wire := gatewayMessage{
+			Role:       msg.Role,
+			Content:    msg.Content,
+			Reasoning:  msg.Reasoning,
+			ToolCallID: msg.ToolCallID,
+		}
+		for _, call := range msg.ToolCalls {
+			wire.ToolCalls = append(wire.ToolCalls, gatewayToolCall{
+				ID:   call.ID,
+				Type: "function",
+				Function: gatewayFunctionCall{
+					Name:      call.Name,
+					Arguments: string(call.Arguments),
+				},
+			})
+		}
+		result[i] = wire
+	}
+	return result
 }
 
 func toGatewayTools(defs []ToolDefinition) []gatewayTool {

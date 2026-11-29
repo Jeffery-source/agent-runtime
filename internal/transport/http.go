@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/Jeffery-source/agent-runtime/internal/session"
@@ -28,6 +29,8 @@ func NewServer(
 }
 
 const (
+	maxJSONBodyBytes = 1 << 20
+
 	// allowedOrigin 是允许跨域访问的来源（Web Console）。
 	allowedOrigin = "http://localhost:5173"
 
@@ -127,9 +130,8 @@ func (s *Server) handleCreateSession(
 	r *http.Request,
 ) {
 
-	var req createSessionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	req := readJSONRequest[createSessionRequest](w, r)
+	if req == nil {
 		return
 	}
 
@@ -169,9 +171,8 @@ func (s *Server) handleSubmit(
 	r *http.Request,
 ) {
 
-	var req submitRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	req := readJSONRequest[submitRequest](w, r)
+	if req == nil {
 		return
 	}
 
@@ -232,6 +233,21 @@ func (s *Server) handleCancel(
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "canceled",
 	})
+}
+
+func readJSONRequest[T any](w http.ResponseWriter, r *http.Request) *T {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes))
+	var sizeErr *http.MaxBytesError
+	if errors.As(err, &sizeErr) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body exceeds 1 MiB")
+		return nil
+	}
+	var req *T
+	if err != nil || json.Unmarshal(body, &req) != nil || req == nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return nil
+	}
+	return req
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
