@@ -2,6 +2,7 @@ package task
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -95,6 +96,8 @@ func (m *Manager) Update(
 	case StatusCompleted, StatusFailed, StatusCanceled:
 		task.events.close()
 	}
+	// The callback may retain the task or assign caller-owned data to it.
+	m.tasks[id] = cloneTask(task)
 
 	return nil
 }
@@ -164,7 +167,7 @@ func (m *Manager) Complete(
 
 	t.Status = StatusCompleted
 	t.Output = output
-	t.Execution = exec
+	t.Execution = cloneExecution(exec)
 	t.EndedAt = &now
 	t.events.close()
 
@@ -260,11 +263,23 @@ func cloneTask(t *Task) *Task {
 		copy.EndedAt = &endedAt
 	}
 
-	if t.Execution != nil {
-		execCopy := *t.Execution
-		copy.Execution = &execCopy
-	}
+	copy.Execution = cloneExecution(t.Execution)
 	return &copy
+}
+
+func cloneExecution(trace *execution.Execution) *execution.Execution {
+	if trace == nil {
+		return nil
+	}
+	snapshot := *trace
+	snapshot.Steps = slices.Clone(trace.Steps)
+	for i, step := range snapshot.Steps {
+		if step.ToolCall != nil {
+			call := *step.ToolCall
+			snapshot.Steps[i].ToolCall = &call
+		}
+	}
+	return &snapshot
 }
 
 func (m *Manager) Events(taskID string) (<-chan event.Event, error) {
