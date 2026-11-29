@@ -5,8 +5,54 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 )
+
+func TestGatewayClientSendsToolConversation(t *testing.T) {
+	const wantMessages = `[
+		{"role":"user","content":"What time is it?"},
+		{"role":"assistant","content":"","tool_calls":[
+			{"id":"first","type":"function","function":{"name":"time","arguments":"{\"zone\":\"UTC\"}"}},
+			{"id":"second","type":"function","function":{"name":"date","arguments":"{}"}}
+		]},
+		{"role":"tool","content":"12:00","tool_call_id":"first"},
+		{"role":"tool","content":"Monday","tool_call_id":"second"}
+	]`
+	var want []map[string]any
+	if err := json.Unmarshal([]byte(wantMessages), &want); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode gateway request: %v", err)
+		} else if !reflect.DeepEqual(payload.Messages, want) {
+			t.Errorf("gateway received messages %#v, want %#v", payload.Messages, want)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Monday at 12:00"}}]}`))
+	}))
+	defer server.Close()
+
+	_, err := NewGatewayClient(server.URL).Chat(context.Background(), Request{
+		Model: "test-model",
+		Messages: []Message{
+			{Role: "user", Content: "What time is it?"},
+			{Role: "assistant", ToolCalls: []ToolCall{
+				{ID: "first", Name: "time", Arguments: []byte(`{"zone":"UTC"}`)},
+				{ID: "second", Name: "date", Arguments: []byte(`{}`)},
+			}},
+			{Role: "tool", Content: "12:00", ToolCallID: "first"},
+			{Role: "tool", Content: "Monday", ToolCallID: "second"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+}
 
 func TestGatewayClientChat(t *testing.T) {
 	server := httptest.NewServer(
