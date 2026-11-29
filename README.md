@@ -256,7 +256,7 @@ curl -fsS "$base/v1/tasks/$task_id" | jq '{status, output, error}'
 | GET | `/v1/tasks` | 按创建时间从新到旧列出任务，返回 `items` 和 `total` | `200` |
 | GET | `/v1/tasks/{id}` | 查询任务状态与结果 | `200` |
 | POST | `/v1/tasks/{id}/cancel` | 请求取消正在运行的任务 | `200` |
-| GET | `/v1/tasks/{id}/events` | 订阅任务事件流（SSE） | `200` |
+| GET | `/v1/tasks/{id}/events` | 订阅任务事件流（SSE） | `200` / `204` |
 
 ### 创建会话
 
@@ -326,6 +326,12 @@ curl -fsS "$base/v1/tasks/$task_id" | jq '{status, output, error}'
 > 失败时字段 `error` 携带原因；`output` / `error` / `started_at` / `ended_at` 仅在相应阶段出现。
 
 错误：`404`（任务不存在）。
+
+### 订阅任务事件
+
+连接 `GET /v1/tasks/{id}/events` 后，服务以 `200 text/event-stream` 发送事件。每个任务共用一个队列，每条事件由一个连接消费。同时打开多个连接时，各连接会分到不同事件。队列最多保留 32 条未读事件，满时淘汰最旧的一条。即使没有订阅者，任务也会继续执行。
+
+任务完成、失败或取消后，连接读完缓冲事件便会结束。此后再次连接会收到空响应 `204`，浏览器的 `EventSource` 会停止重连。事件只存于内存，重启后从磁盘恢复的历史任务没有事件可回放，订阅时返回 `204`。最终状态、输出或错误可通过 `GET /v1/tasks/{id}` 查询。
 
 ### 取消任务
 
