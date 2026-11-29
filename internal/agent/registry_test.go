@@ -114,3 +114,39 @@ func TestRegistryList(t *testing.T) {
 		t.Fatalf("expected 3 agents, got %d", len(got))
 	}
 }
+
+func TestRegistryIsolatesAgentConfiguration(t *testing.T) {
+	r := NewRegistry()
+	temperature := 0.7
+	input := &Agent{ID: "a", Model: "m", Skills: []string{"s"}, Tools: []string{"t"}, Temperature: &temperature}
+	if err := r.Register(input); err != nil {
+		t.Fatal(err)
+	}
+	mutate := func(a *Agent) {
+		a.Model = "changed"
+		a.Skills[0] = "other-skill"
+		a.Tools[0] = "other-tool"
+		*a.Temperature = 0
+	}
+	check := func(a *Agent) {
+		t.Helper()
+		if a.Model != "m" || a.Skills[0] != "s" || a.Tools[0] != "t" || *a.Temperature != 0.7 {
+			t.Fatalf("registry leaked configuration changes: %+v, temperature=%v", a, *a.Temperature)
+		}
+	}
+	mutate(input)
+	got, err := r.Get("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(got)
+	mutate(got)
+	listed := r.List()[0]
+	check(listed)
+	mutate(listed)
+	got, err = r.Get("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(got)
+}

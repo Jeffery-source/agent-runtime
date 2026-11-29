@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"slices"
 	"sync"
 )
 
@@ -37,7 +38,7 @@ func (r *Registry) Register(agent *Agent) error {
 		return ErrAgentExists
 	}
 
-	r.agents[agent.ID] = agent
+	r.agents[agent.ID] = cloneAgent(agent)
 
 	return nil
 }
@@ -80,15 +81,19 @@ func (r *Registry) List() []*Agent {
 	return agents
 }
 
-// cloneAgent 拷贝 Agent 及其切片字段，避免暴露内部指针。
+// cloneAgent 拷贝可变配置，使注册表和调用方分别持有自己的副本。
 func cloneAgent(a *Agent) *Agent {
 	if a == nil {
 		return nil
 	}
 
 	c := *a
-	c.Skills = append([]string(nil), a.Skills...)
-	c.Tools = append([]string(nil), a.Tools...)
+	c.Skills = slices.Clone(a.Skills)
+	c.Tools = slices.Clone(a.Tools)
+	if a.Temperature != nil {
+		temperature := *a.Temperature
+		c.Temperature = &temperature
+	}
 
 	return &c
 }
