@@ -1,10 +1,39 @@
 package session
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
 
 	"github.com/Jeffery-source/agent-runtime/internal/message"
 )
+
+func TestManagerReclaimsTurnAfterCancellation(t *testing.T) {
+	m := NewManager()
+	if _, err := m.Create("session", "agent", "user"); err != nil {
+		t.Fatal(err)
+	}
+	release, err := m.AcquireTurn(t.Context(), "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := m.AcquireTurn(canceled, "session"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("acquire occupied turn: %v", err)
+	}
+	release()
+	if len(m.turns) != 0 {
+		t.Fatal("turn entry retained after its holder and waiter left")
+	}
+	if _, err := m.AcquireTurn(canceled, "session"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("acquire free turn with canceled context: %v", err)
+	}
+	if len(m.turns) != 0 {
+		t.Fatal("canceled acquisition retained a turn entry")
+	}
+}
 
 func TestManagerCreateAndGet(t *testing.T) {
 	manager := NewManager()
@@ -101,6 +130,49 @@ func TestManagerAddMessage(t *testing.T) {
 			session.Messages[0].Content,
 		)
 	}
+}
+
+func TestManagerDeleteWhileTurnsAreActive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager()
+		if _, err := m.Create("room", "agent", "old-user"); err != nil {
+			t.Fatal(err)
+		}
+		first, err := m.AcquireTurn(t.Context(), "room")
+		if err != nil {
+			t.Fatal(err)
+		}
+		waiter := make(chan func(), 1)
+		go func() {
+			next, err := m.AcquireTurn(t.Context(), "room")
+			if err != nil {
+				t.Errorf("queued turn: %v", err)
+			}
+			waiter <- next
+		}()
+		synctest.Wait()
+		if err := m.Delete("room"); !errors.Is(err, ErrSessionBusy) {
+			t.Errorf("delete with queued turn: %v", err)
+		}
+		first()
+		second := <-waiter
+		if second == nil {
+			t.Fatal("queued turn was lost")
+		}
+		if err := m.Delete("room"); !errors.Is(err, ErrSessionBusy) {
+			t.Errorf("delete during second turn: %v", err)
+		}
+		if _, err := m.Create("room", "agent", "new-user"); err == nil {
+			t.Error("active session ID was reused")
+		}
+		second()
+		if err := m.Delete("room"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Create("room", "agent", "new-user"); err != nil {
+			t.Fatalf("reuse ID after final release: %v", err)
+		}
+	})
 }
 
 func TestManagerDelete(t *testing.T) {
