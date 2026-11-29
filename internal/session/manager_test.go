@@ -9,6 +9,33 @@ import (
 	"github.com/Jeffery-source/agent-runtime/internal/message"
 )
 
+func TestSessionOwnsMessageHistory(t *testing.T) {
+	m := NewManager()
+	created, err := m.Create("s", "agent", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created.UserID = "changed"
+	args := []byte(`{"city":"X"}`)
+	msg := message.Message{ToolCalls: []message.ToolCall{{Name: "weather", Arguments: args}}}
+	if err := m.AddMessage("s", msg); err != nil {
+		t.Fatal(err)
+	}
+	args[0] = 'x'
+	msg.ToolCalls[0].Name = "changed"
+	for _, sess := range m.List() {
+		sess.Messages[0].ToolCalls[0].Arguments[1] = 'y'
+	}
+	got, err := m.Get("s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := got.Messages[0].ToolCalls[0]
+	if got.UserID != "user" || call.Name != "weather" || string(call.Arguments) != `{"city":"X"}` {
+		t.Fatalf("stored session was modified through a caller reference: %+v", got)
+	}
+}
+
 func TestManagerReclaimsTurnAfterCancellation(t *testing.T) {
 	m := NewManager()
 	if _, err := m.Create("session", "agent", "user"); err != nil {

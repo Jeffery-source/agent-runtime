@@ -101,7 +101,7 @@ func (m *Manager) Create(id, agentID, userID string) (*Session, error) {
 
 	m.sessions[id] = session
 
-	return session, nil
+	return cloneSession(session), nil
 }
 
 func (m *Manager) Get(id string) (*Session, error) {
@@ -143,7 +143,7 @@ func (m *Manager) AddMessage(id string, msg message.Message) error {
 		return ErrSessionNotFound
 	}
 
-	session.Messages = append(session.Messages, msg)
+	session.Messages = append(session.Messages, msg.Clone())
 	session.UpdatedAt = time.Now()
 
 	return nil
@@ -172,11 +172,7 @@ func cloneSession(s *Session) *Session {
 	c.Messages = make([]message.Message, len(s.Messages))
 
 	for i, msg := range s.Messages {
-		c.Messages[i] = msg
-		c.Messages[i].ToolCalls = append(
-			[]message.ToolCall(nil),
-			msg.ToolCalls...,
-		)
+		c.Messages[i] = msg.Clone()
 	}
 
 	return &c
