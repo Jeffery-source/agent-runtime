@@ -218,7 +218,7 @@ func (r *Runtime) runLoop(
 		skillInstructions := r.skillInstructions(ag)
 
 		// 组装上下文：system prompt + 会话历史 + 工具定义。
-		toolDefs := r.toolDefinitions(ag)
+		toolDefs, offered := r.toolDefinitions(ag)
 		agentCtx := agentcontext.Build(
 			ag.SystemPrompt,
 			skillInstructions,
@@ -388,6 +388,11 @@ func (r *Runtime) runLoop(
 			return response.Message.Content, nil
 		}
 
+		calls, err := r.resolveToolCalls(response.Message.ToolCalls, offered)
+		if err != nil {
+			return "", err
+		}
+
 		// 保存 Assistant Tool Call。
 		err = r.saveMessage(
 			ctx,
@@ -416,7 +421,7 @@ func (r *Runtime) runLoop(
 		err = r.executeToolCalls(
 			ctx,
 			sessionID,
-			response.Message.ToolCalls,
+			calls,
 			exec,
 			iteration+1,
 			sink,
@@ -459,27 +464,29 @@ func (r *Runtime) skillDefinitions(
 // toolDefinitions 把 Agent 配置的工具名解析为工具契约列表。
 func (r *Runtime) toolDefinitions(
 	ag *agent.Agent,
-) []model.ToolDefinition {
+) ([]model.ToolDefinition, map[string]bool) {
 
 	if len(ag.Tools) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	defs := make([]model.ToolDefinition, 0, len(ag.Tools))
+	offered := make(map[string]bool, len(ag.Tools))
 
 	for _, name := range ag.Tools {
 		t, err := r.tools.Get(name)
 		if err != nil {
 			continue
 		}
+		offered[name] = true
 		defs = append(defs, model.ToolDefinition{
-			Name:        t.Name(),
+			Name:        name,
 			Description: t.Description(),
 			InputSchema: t.InputSchema(),
 		})
 	}
 
-	return defs
+	return defs, offered
 }
 
 // saveMessage 先写入会话，再（可选）同步到持久化后端。
@@ -501,10 +508,31 @@ func (r *Runtime) saveMessage(
 	return nil
 }
 
+type resolvedToolCall struct {
+	model.ToolCall
+	implementation tool.Tool
+}
+
+// Validate the whole batch before saving its assistant message or running any tool.
+func (r *Runtime) resolveToolCalls(calls []model.ToolCall, offered map[string]bool) ([]resolvedToolCall, error) {
+	resolved := make([]resolvedToolCall, 0, len(calls))
+	for _, call := range calls {
+		if !offered[call.Name] {
+			return nil, fmt.Errorf("%w: %q was not offered to this agent", ErrToolNotFound, call.Name)
+		}
+		implementation, err := r.tools.Get(call.Name)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %q", ErrToolNotFound, call.Name)
+		}
+		resolved = append(resolved, resolvedToolCall{ToolCall: call, implementation: implementation})
+	}
+	return resolved, nil
+}
+
 func (r *Runtime) executeToolCalls(
 	ctx context.Context,
 	sessionID string,
-	toolCalls []model.ToolCall,
+	toolCalls []resolvedToolCall,
 	exec *execution.Execution,
 	iteration int,
 	sink event.Sink,
@@ -518,14 +546,6 @@ func (r *Runtime) executeToolCalls(
 		default:
 		}
 
-		t, err := r.tools.Get(toolCall.Name)
-		if err != nil {
-			return fmt.Errorf(
-				"%w: %v",
-				ErrToolNotFound,
-				err,
-			)
-		}
 		log.Printf(
 			"[agent] executing_tool name=%s arguments=%s",
 			toolCall.Name,
@@ -551,7 +571,7 @@ func (r *Runtime) executeToolCalls(
 				},
 			})
 		}
-		result, err := t.Execute(
+		result, err := toolCall.implementation.Execute(
 			ctx,
 			toolCall.Arguments,
 		)

@@ -222,6 +222,7 @@ func TestExecutorRuntimeIntegration(t *testing.T) {
 			Name:          "Attendance Assistant",
 			Model:         "qwen-plus",
 			SystemPrompt:  "You are an attendance assistant.",
+			Tools:         []string{"query_attendance"},
 			MaxIterations: 10,
 		},
 	)
@@ -575,6 +576,7 @@ func TestExecutorRuntimeIntegrationToolError(t *testing.T) {
 			Name:          "Attendance Assistant",
 			Model:         "qwen-plus",
 			SystemPrompt:  "You are an attendance assistant.",
+			Tools:         []string{"query_attendance"},
 			MaxIterations: 10,
 		},
 	)

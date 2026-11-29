@@ -503,6 +503,7 @@ func TestRuntimeRun(t *testing.T) {
 		Name:          "Attendance Assistant",
 		Model:         "qwen-plus",
 		SystemPrompt:  "You are an attendance assistant.",
+		Tools:         []string{"query_attendance"},
 		MaxIterations: 10,
 	})
 	if err != nil {
@@ -643,6 +644,7 @@ func TestRuntimeMaxIterations(t *testing.T) {
 		Name:          "Attendance Assistant",
 		Model:         "qwen-plus",
 		SystemPrompt:  "You are an attendance assistant.",
+		Tools:         []string{"query_attendance"},
 		MaxIterations: 3,
 	})
 	if err != nil {
@@ -717,6 +719,7 @@ func TestRuntimeDefaultMaxIterations(t *testing.T) {
 		Name:          "Attendance Assistant",
 		Model:         "qwen-plus",
 		SystemPrompt:  "You are an attendance assistant.",
+		Tools:         []string{"query_attendance"},
 		MaxIterations: 0,
 	})
 	if err != nil {
@@ -790,6 +793,7 @@ func TestRuntimeContextCancellation(t *testing.T) {
 		ID:            "attendance",
 		Name:          "Attendance Assistant",
 		Model:         "qwen-plus",
+		Tools:         []string{"query_attendance"},
 		MaxIterations: 10,
 	})
 	if err != nil {
@@ -879,6 +883,7 @@ func TestRuntimeToolContextCancellation(t *testing.T) {
 		ID:            "attendance",
 		Name:          "Attendance Assistant",
 		Model:         "qwen-plus",
+		Tools:         []string{"blocking_tool"},
 		MaxIterations: 10,
 	})
 	if err != nil {
@@ -979,6 +984,7 @@ func TestRuntimeToolError(t *testing.T) {
 		Name:          "Attendance Assistant",
 		Model:         "qwen-plus",
 		SystemPrompt:  "You are an attendance assistant.",
+		Tools:         []string{"failing_tool"},
 		MaxIterations: 10,
 	})
 	if err != nil {
@@ -1133,6 +1139,51 @@ func TestRuntimeContextDeadlineExceeded(t *testing.T) {
 	}
 }
 
+func TestRuntimeRejectsUnavailableToolBatch(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured []string
+		registered []string
+	}{
+		{"no tools configured", nil, []string{"tool_a", "tool_b", "tool_c"}},
+		{"last tool belongs to another agent", []string{"tool_a", "tool_b"}, []string{"tool_a", "tool_b", "tool_c"}},
+		{"last tool has no implementation", []string{"tool_a", "tool_b", "tool_c"}, []string{"tool_a", "tool_b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agents := agent.NewRegistry()
+			if err := agents.Register(&agent.Agent{ID: "test-agent", Tools: tc.configured}); err != nil {
+				t.Fatal(err)
+			}
+			sessions := session.NewManager()
+			if _, err := sessions.Create("session", "test-agent", "user"); err != nil {
+				t.Fatal(err)
+			}
+			var executed []string
+			tools := tool.NewRegistry()
+			for _, name := range tc.registered {
+				if err := tools.Register(&orderedTool{name: name, order: &executed}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rt := New(agents, sessions, &multiToolModelClient{}, tools, task.NewManager())
+			resp, err := rt.Run(context.Background(), RunRequest{AgentID: "test-agent", SessionID: "session", Input: "test"})
+			if !errors.Is(err, ErrToolNotFound) || resp == nil || resp.Status != RunStatusFailed {
+				t.Errorf("expected failed run with unavailable tool, got response %v, error %v", resp, err)
+			}
+			if len(executed) != 0 {
+				t.Errorf("executed tools before rejecting batch: %v", executed)
+			}
+			history, err := sessions.Get("session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(history.Messages) != 1 || history.Messages[0].Role != message.RoleUser {
+				t.Errorf("unexpected history after rejection: %+v", history.Messages)
+			}
+		})
+	}
+}
+
 func TestRuntimeMultipleToolCalls(t *testing.T) {
 	agents := agent.NewRegistry()
 	sessions := session.NewManager()
@@ -1153,6 +1204,7 @@ func TestRuntimeMultipleToolCalls(t *testing.T) {
 		Name:          "Multi Tool Agent",
 		Model:         "qwen-plus",
 		SystemPrompt:  "You are a test agent.",
+		Tools:         []string{"tool_a", "tool_b", "tool_c"},
 		MaxIterations: 10,
 	})
 	if err != nil {
@@ -1361,6 +1413,7 @@ func TestRuntimeToolResultSessionPersistence(t *testing.T) {
 		Name:          "Attendance Assistant",
 		Model:         "qwen-plus",
 		SystemPrompt:  "You are an attendance assistant.",
+		Tools:         []string{"query_attendance"},
 		MaxIterations: 10,
 	})
 	if err != nil {
@@ -1623,6 +1676,7 @@ func TestRuntimeMultipleToolCallsEndToEnd(t *testing.T) {
 		Name:          "Multi Tool E2E Agent",
 		Model:         "qwen-plus",
 		SystemPrompt:  "You are a test agent.",
+		Tools:         []string{"tool_a", "tool_b", "tool_c"},
 		MaxIterations: 10,
 	})
 	if err != nil {
