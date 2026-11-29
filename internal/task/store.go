@@ -28,7 +28,12 @@ func (m *Manager) Restore(tasks []*Task) error {
 		if t == nil || t.ID == "" {
 			continue
 		}
-		m.tasks[t.ID] = cloneTask(t)
+		if previous := m.tasks[t.ID]; previous != nil {
+			previous.events.close()
+		}
+		restored := cloneTask(t)
+		restored.events = nil
+		m.tasks[t.ID] = restored
 	}
 
 	return nil

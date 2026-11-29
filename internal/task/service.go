@@ -241,15 +241,7 @@ func (s *Service) Events(
 		return nil, errors.New("task ID is empty")
 	}
 
-	task, err := s.tasks.Get(taskID)
-	if err != nil {
-		return nil, fmt.Errorf(
-			"get task: %w",
-			err,
-		)
-	}
-
-	return task.Events, nil
+	return s.tasks.Events(taskID)
 }
 
 func (s *Service) Execute(

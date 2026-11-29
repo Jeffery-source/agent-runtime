@@ -58,6 +58,11 @@ func main() {
 	// 4. 模型客户端：优先真实 AI 网关，否则用演示模型。
 	modelClient := newModelClient(cfg)
 
+	taskStore, err := openTaskStore(cfg.DataDir, taskManager)
+	if err != nil {
+		log.Fatalf("restore task store: %v", err)
+	}
+
 	// 5. Runtime 与任务服务（Worker 池）。
 	rt := runtime.New(agents, sessions, modelClient, tools, taskManager)
 	rt.SetSkillRegistry(skills)
@@ -73,12 +78,6 @@ func main() {
 	if mem := newMemory(cfg); mem != nil {
 		rt.SetMemory(mem)
 	}
-
-	// 7. 任务恢复。
-	taskStore := task.NewFileStore(
-		filepath.Join(cfg.DataDir, "tasks.json"),
-	)
-	restoreTasks(taskManager, taskStore)
 
 	demoTools := []tool.Tool{
 		&timeTool{},
@@ -143,7 +142,9 @@ func main() {
 	}
 
 	taskService.Shutdown()
-	saveTasks(taskManager, taskStore)
+	if taskStore != nil {
+		saveTasks(taskManager, taskStore)
+	}
 
 	log.Println("Agent Runtime stopped")
 }
@@ -206,20 +207,22 @@ func runDemo(
 	}
 }
 
-func restoreTasks(manager *task.Manager, store *task.FileStore) {
+func openTaskStore(dataDir string, manager *task.Manager) (*task.FileStore, error) {
+	if dataDir == "" {
+		return nil, nil
+	}
+	store := task.NewFileStore(filepath.Join(dataDir, "tasks.json"))
 	tasks, err := store.Load()
 	if err != nil {
-		log.Printf("load tasks: %v", err)
-		return
-	}
-	if len(tasks) == 0 {
-		return
+		return nil, err
 	}
 	if err := manager.Restore(tasks); err != nil {
-		log.Printf("restore tasks: %v", err)
-		return
+		return nil, err
 	}
-	log.Printf("restored %d tasks", len(tasks))
+	if len(tasks) > 0 {
+		log.Printf("restored %d tasks", len(tasks))
+	}
+	return store, nil
 }
 
 func saveTasks(manager *task.Manager, store *task.FileStore) {
