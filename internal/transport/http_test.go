@@ -228,19 +228,13 @@ func TestSubmitTask(t *testing.T) {
 	}
 }
 
-func TestSubmitTaskQueueFull(t *testing.T) {
-	fake := &fakeTaskService{submitErr: task.ErrQueueFull}
-	s := newTestServer(fake)
-
-	rec := doRequest(
-		t,
-		s,
-		http.MethodPost,
-		"/v1/tasks",
-		`{"agent_id":"a","session_id":"s1","input":"x"}`,
-	)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503, got %d", rec.Code)
+func TestSubmitTaskUnavailable(t *testing.T) {
+	for _, err := range []error{task.ErrQueueFull, task.ErrServiceClosed} {
+		s := newTestServer(&fakeTaskService{submitErr: err})
+		rec := doRequest(t, s, http.MethodPost, "/v1/tasks", `{"agent_id":"a","session_id":"s1","input":"x"}`)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%v: expected 503, got %d", err, rec.Code)
+		}
 	}
 }
 

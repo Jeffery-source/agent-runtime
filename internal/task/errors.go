@@ -9,4 +9,5 @@ var (
 	ErrTaskCanceled            = errors.New("task canceled")
 	ErrTaskExists              = errors.New("task already exists")
 	ErrQueueFull               = errors.New("task queue is full")
+	ErrServiceClosed           = errors.New("task service is closed")
 )

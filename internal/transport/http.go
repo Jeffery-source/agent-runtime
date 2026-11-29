@@ -183,7 +183,7 @@ func (s *Server) handleSubmit(
 		req.Input,
 	)
 	if err != nil {
-		if errors.Is(err, task.ErrQueueFull) {
+		if errors.Is(err, task.ErrQueueFull) || errors.Is(err, task.ErrServiceClosed) {
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
